@@ -10,9 +10,9 @@ name: nugets
 # The built-in GITHUB_TOKEN is enough: each package grants this repository read
 # access. There is no PAT to rotate.
 #
-# Hourly, it bundles the newest stable versions on the feed when no release
-# carries that ProviderSdk yet, so a bundle follows each SDK release without
-# anyone dispatching it. A dispatch with no versions runs that same check.
+# Hourly, it bundles the newest stable ProviderSdk on the feed when no release
+# carries it yet, so a bundle follows each SDK release without anyone
+# dispatching it. A dispatch with no versions runs that same check.
 
 on:
   schedule:
@@ -23,10 +23,10 @@ on:
         description: BeaconTower.ProviderSdk version - names the release (empty - the newest on the feed)
         required: false
       telemetry:
-        description: BeaconTower.Telemetry version (empty - the newest on the feed)
+        description: BeaconTower.Telemetry version (empty - nugets/hosts.lock)
         required: false
       healthchecks:
-        description: BeaconTower.HealthChecks version (empty - the newest on the feed)
+        description: BeaconTower.HealthChecks version (empty - nugets/hosts.lock)
         required: false
 
 permissions:
@@ -43,8 +43,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # A version left empty is the newest stable one on the feed. A ProviderSdk
-      # whose release already carries the zip is done: the run stops there.
+      # An empty ProviderSdk is the newest stable one on the feed; empty
+      # Telemetry and HealthChecks come from nugets/hosts.lock, so a new major
+      # of the host packages reaches a bundle only by a commit there. A
+      # ProviderSdk whose release already carries the zip is done.
       - name: Choose the versions
         id: pick
         env:
@@ -55,11 +57,11 @@ jobs:
           HEALTHCHECKS: ${{ inputs.healthchecks }}
         run: |
           set -eu
-          python3 nugets/nuget.py latest > newest.lock
-          pick() { if [ -n "$2" ]; then echo "$2"; else awk -v k="$1" '$1 == k { print $2 }' newest.lock; fi; }
-          sdk=$(pick providersdk "$PROVIDERSDK")
-          tel=$(pick telemetry "$TELEMETRY")
-          hc=$(pick healthchecks "$HEALTHCHECKS")
+          pinned() { awk -v k="$1" '$1 == k { print $2 }' nugets/hosts.lock; }
+          sdk=${PROVIDERSDK:-$(python3 nugets/nuget.py latest BeaconTower.ProviderSdk)}
+          tel=${TELEMETRY:-$(pinned telemetry)}
+          hc=${HEALTHCHECKS:-$(pinned healthchecks)}
+          : "${sdk:?no ProviderSdk version}" "${tel:?no Telemetry pin}" "${hc:?no HealthChecks pin}"
           printf 'providersdk     %s\ntelemetry       %s\nhealthchecks    %s\n' "$sdk" "$tel" "$hc" > upstream.lock
           cat upstream.lock
           build=true

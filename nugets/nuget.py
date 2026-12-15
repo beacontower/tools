@@ -20,7 +20,7 @@ ProviderSdk's own five dependencies come along without being listed here.
 Usage:
     nuget.py vendor <out-dir> [upstream.lock]   # download and write nuget.config
     nuget.py verify <out-dir>                   # list what is there
-    nuget.py latest                             # an upstream.lock of the newest stable roots
+    nuget.py latest <package-id>                # its newest stable version on the feed
 """
 import base64
 import json
@@ -155,10 +155,8 @@ def newest_stable(pkg, tok, who):
     return max(stable, key=lambda v: tuple(int(p) for p in v.split(".")))
 
 
-def latest():
-    tok, who = token(), account()
-    for pkg, key in ROOTS.items():
-        print("%-15s %s" % (key, newest_stable(pkg, tok, who)))
+def latest(pkg):
+    print(newest_stable(pkg, token(), account()))
     return 0
 
 
@@ -249,11 +247,11 @@ def vendor(outdir, lock=None):
 
 def main():
     if len(sys.argv) < 3:
-        if sys.argv[1:] == ["latest"]:
-            return latest()
-        die("usage: nuget.py vendor <out-dir> [upstream.lock] | verify <out-dir> | latest")
+        die("usage: nuget.py vendor <out-dir> [upstream.lock] | verify <out-dir> | latest <package-id>")
     if sys.argv[1] == "vendor":
         return vendor(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
+    if sys.argv[1] == "latest":
+        return latest(sys.argv[2])
     if sys.argv[1] == "verify":
         d = pathlib.Path(sys.argv[2]) / "packages"
         n = sorted(d.glob("*.nupkg")) if d.is_dir() else []
