@@ -9,30 +9,74 @@ name: nugets
 #
 # The built-in GITHUB_TOKEN is enough: each package grants this repository read
 # access. There is no PAT to rotate.
+#
+# Hourly, it bundles the newest stable versions on the feed when no release
+# carries that ProviderSdk yet, so a bundle follows each SDK release without
+# anyone dispatching it. A dispatch with no versions runs that same check.
 
 on:
+  schedule:
+    - cron: "23 * * * *"
   workflow_dispatch:
     inputs:
       providersdk:
-        description: BeaconTower.ProviderSdk version - names the release
-        required: true
+        description: BeaconTower.ProviderSdk version - names the release (empty - the newest on the feed)
+        required: false
       telemetry:
-        description: BeaconTower.Telemetry version
-        required: true
+        description: BeaconTower.Telemetry version (empty - the newest on the feed)
+        required: false
       healthchecks:
-        description: BeaconTower.HealthChecks version
-        required: true
+        description: BeaconTower.HealthChecks version (empty - the newest on the feed)
+        required: false
 
 permissions:
   contents: write
   packages: read
+
+concurrency:
+  group: nugets
+  cancel-in-progress: false
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      # A version left empty is the newest stable one on the feed. A ProviderSdk
+      # whose release already carries the zip is done: the run stops there.
+      - name: Choose the versions
+        id: pick
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROVIDERSDK: ${{ inputs.providersdk }}
+          TELEMETRY: ${{ inputs.telemetry }}
+          HEALTHCHECKS: ${{ inputs.healthchecks }}
+        run: |
+          set -eu
+          python3 nugets/nuget.py latest > newest.lock
+          pick() { if [ -n "$2" ]; then echo "$2"; else awk -v k="$1" '$1 == k { print $2 }' newest.lock; fi; }
+          sdk=$(pick providersdk "$PROVIDERSDK")
+          tel=$(pick telemetry "$TELEMETRY")
+          hc=$(pick healthchecks "$HEALTHCHECKS")
+          printf 'providersdk     %s\ntelemetry       %s\nhealthchecks    %s\n' "$sdk" "$tel" "$hc" > upstream.lock
+          cat upstream.lock
+          build=true
+          zip="beacontower-nugets-v$sdk.zip"
+          if gh release view "nugets-v$sdk" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null | grep -qxF "$zip"; then
+            echo "nugets-v$sdk already carries $zip; nothing to do."
+            build=false
+          fi
+          {
+            echo "providersdk=$sdk"
+            echo "telemetry=$tel"
+            echo "healthchecks=$hc"
+            echo "build=$build"
+          } >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-dotnet@v4
+        if: steps.pick.outputs.build == 'true'
         with:
           dotnet-version: "10.0.x"
 
@@ -40,14 +84,10 @@ jobs:
       # walked out of the .nuspec, so a closure that misses one fails the gate
       # below rather than reaching a customer.
       - name: Vendor the closure
+        if: steps.pick.outputs.build == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -eu
-          printf 'providersdk     %s\n' "${{ inputs.providersdk }}"  > upstream.lock
-          printf 'telemetry       %s\n' "${{ inputs.telemetry }}"   >> upstream.lock
-          printf 'healthchecks    %s\n' "${{ inputs.healthchecks }}" >> upstream.lock
-          python3 nugets/nuget.py vendor vendored upstream.lock
+        run: python3 nugets/nuget.py vendor vendored upstream.lock
 
       # The gate that matters: restore the three roots with NO credential. The
       # vendored nuget.config also lists the private feed, so unsetting the
@@ -55,6 +95,7 @@ jobs:
       # present a missing package would fall through and pass here, then fail
       # for a customer who has none.
       - name: Credential-free restore
+        if: steps.pick.outputs.build == 'true'
         run: |
           set -eu
           mkdir -p gate && cp -r vendored/packages gate/packages
@@ -63,9 +104,9 @@ jobs:
           <Project Sdk="Microsoft.NET.Sdk.Web">
             <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
             <ItemGroup>
-              <PackageReference Include="BeaconTower.ProviderSdk" Version="${{ inputs.providersdk }}" />
-              <PackageReference Include="BeaconTower.Telemetry" Version="${{ inputs.telemetry }}" />
-              <PackageReference Include="BeaconTower.HealthChecks" Version="${{ inputs.healthchecks }}" />
+              <PackageReference Include="BeaconTower.ProviderSdk" Version="${{ steps.pick.outputs.providersdk }}" />
+              <PackageReference Include="BeaconTower.Telemetry" Version="${{ steps.pick.outputs.telemetry }}" />
+              <PackageReference Include="BeaconTower.HealthChecks" Version="${{ steps.pick.outputs.healthchecks }}" />
             </ItemGroup>
           </Project>
           XML
@@ -74,22 +115,24 @@ jobs:
             dotnet restore --configfile ./nuget.config --no-http-cache
 
       - name: Pack
+        if: steps.pick.outputs.build == 'true'
         run: |
           set -eu
           cd vendored/packages
-          zip -q -r "../../beacontower-nugets-v${{ inputs.providersdk }}.zip" .
+          zip -q -r "../../beacontower-nugets-v${{ steps.pick.outputs.providersdk }}.zip" .
           cd ../..
-          unzip -l "beacontower-nugets-v${{ inputs.providersdk }}.zip" | tail -3
+          unzip -l "beacontower-nugets-v${{ steps.pick.outputs.providersdk }}.zip" | tail -3
 
       - uses: softprops/action-gh-release@v2
+        if: steps.pick.outputs.build == 'true'
         with:
-          tag_name: nugets-v${{ inputs.providersdk }}
-          name: BeaconTower NuGets ${{ inputs.providersdk }}
+          tag_name: nugets-v${{ steps.pick.outputs.providersdk }}
+          name: BeaconTower NuGets ${{ steps.pick.outputs.providersdk }}
           body: |
             The BeaconTower packages a provider restores from, vendored so no
             credential is needed. Unpack into your project's `packages/`, or let
             btk3s do it: `btk3s provider fetch <name>`.
 
-            ProviderSdk ${{ inputs.providersdk }}, Telemetry ${{ inputs.telemetry }}, HealthChecks ${{ inputs.healthchecks }}.
-          files: beacontower-nugets-v${{ inputs.providersdk }}.zip
+            ProviderSdk ${{ steps.pick.outputs.providersdk }}, Telemetry ${{ steps.pick.outputs.telemetry }}, HealthChecks ${{ steps.pick.outputs.healthchecks }}.
+          files: beacontower-nugets-v${{ steps.pick.outputs.providersdk }}.zip
           fail_on_unmatched_files: true

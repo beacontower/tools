@@ -20,7 +20,10 @@ ProviderSdk's own five dependencies come along without being listed here.
 Usage:
     nuget.py vendor <out-dir> [upstream.lock]   # download and write nuget.config
     nuget.py verify <out-dir>                   # list what is there
+    nuget.py latest                             # an upstream.lock of the newest stable roots
 """
+import base64
+import json
 import os
 import pathlib
 import re
@@ -114,25 +117,49 @@ def root_versions(lock):
     return {pkg: lock_pin(lock, key) for pkg, key in ROOTS.items()}
 
 
+def feed_get(url, tok, who):
+    req = urllib.request.Request(url)
+    req.add_header("Authorization", "Basic " + base64.b64encode(
+        ("%s:%s" % (who, tok)).encode()).decode())
+    with urllib.request.build_opener(StripAuthOnRedirect).open(req, timeout=120) as r:
+        return r.read()
+
+
 def fetch(pkg, ver, out, tok, who):
     lower = pkg.lower()
     dest = out / ("%s.%s.nupkg" % (lower, ver))
     if dest.is_file():
         return dest
     url = "%s/download/%s/%s/%s.%s.nupkg" % (FEED, lower, ver, lower, ver)
-    req = urllib.request.Request(url)
-    import base64
-    req.add_header("Authorization", "Basic " + base64.b64encode(
-        ("%s:%s" % (who, tok)).encode()).decode())
-    opener = urllib.request.build_opener(StripAuthOnRedirect)
     try:
-        with opener.open(req, timeout=120) as r:
-            dest.write_bytes(r.read())
+        dest.write_bytes(feed_get(url, tok, who))
     except urllib.error.HTTPError as e:
         die("cannot fetch %s %s from the private feed: HTTP %s" % (pkg, ver, e.code))
     except Exception as e:
         die("cannot fetch %s %s: %s" % (pkg, ver, e))
     return dest
+
+
+def newest_stable(pkg, tok, who):
+    """The highest version of <pkg> on the feed without a prerelease label.
+    Branch builds publish prereleases (4.6.1-fix-x.2); a bundle is never made
+    from one."""
+    url = "%s/download/%s/index.json" % (FEED, pkg.lower())
+    try:
+        listed = json.loads(feed_get(url, tok, who))["versions"]
+    except urllib.error.HTTPError as e:
+        die("cannot list %s versions on the private feed: HTTP %s" % (pkg, e.code))
+    stable = [v for v in listed if re.fullmatch(r"\d+(\.\d+)*", v)]
+    if not stable:
+        die("no stable %s version on the private feed" % pkg)
+    return max(stable, key=lambda v: tuple(int(p) for p in v.split(".")))
+
+
+def latest():
+    tok, who = token(), account()
+    for pkg, key in ROOTS.items():
+        print("%-15s %s" % (key, newest_stable(pkg, tok, who)))
+    return 0
 
 
 def nuspec_deps(nupkg):
@@ -222,7 +249,9 @@ def vendor(outdir, lock=None):
 
 def main():
     if len(sys.argv) < 3:
-        die("usage: nuget.py vendor <out-dir> [upstream.lock] | verify <out-dir>")
+        if sys.argv[1:] == ["latest"]:
+            return latest()
+        die("usage: nuget.py vendor <out-dir> [upstream.lock] | verify <out-dir> | latest")
     if sys.argv[1] == "vendor":
         return vendor(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
     if sys.argv[1] == "verify":
